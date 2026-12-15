@@ -1,0 +1,90 @@
+
+name: macOS Sequoia Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - sequoia-compat
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Verify environment
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          test "$(uname -m)" = arm64
+
+      - name: Install Rust
+        run: |
+          rustup update stable
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Set Sequoia deployment target
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          changes = {
+              "macos/Package.swift": (
+                  '.macOS("26.0")',
+                  '.macOS("15.0")'
+              ),
+              "macos/build.sh": (
+                  'MACOSX_DEPLOYMENT_TARGET=26.0',
+                  'MACOSX_DEPLOYMENT_TARGET=15.0'
+              ),
+              "macos/Info.plist": (
+                  '<string>26.0</string>',
+                  '<string>15.0</string>'
+              )
+          }
+
+          for name, (old, new) in changes.items():
+              path = Path(name)
+              source = path.read_text()
+              assert old in source, name
+              path.write_text(source.replace(old, new))
+              print("Updated:", name)
+          PY
+
+      - name: Build RustyFiles
+        shell: bash
+        run: |
+          set -o pipefail
+          bash macos/build.sh release 2>&1 | tee build.log
+
+      - name: Package application
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            macos/build/rustyfiles.app \
+            RustyFiles-Sequoia-arm64.zip
+
+      - name: Upload application
+        uses: actions/upload-artifact@v4
+        with:
+          name: RustyFiles-Sequoia-arm64
+          path: RustyFiles-Sequoia-arm64.zip
+          retention-days: 7
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Build-Log
+          path: build.log
+          if-no-files-found: ignore
